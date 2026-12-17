@@ -16,7 +16,7 @@
  */
 
 import { config } from "dotenv";
-import { randomUUID } from "crypto";
+import { timingSafeEqual } from "crypto";
 import express from "express";
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
@@ -77,6 +77,16 @@ import {
     GetPersonDetailsSchema,
 } from "./tools/people.js";
 
+// Import watchlist tools
+import {
+    searchTitlesTool,
+    getWatchInfoTool,
+    handleSearchTitles,
+    handleGetWatchInfo,
+    SearchTitlesSchema,
+    GetWatchInfoSchema,
+} from "./tools/watch.js";
+
 // Load environment variables
 config();
 
@@ -92,6 +102,7 @@ const tmdbClient = new TMDBClient(tmdbToken);
 /**
  * Create MCP server with tools capability
  */
+function createServer(): Server {
 const server = new Server(
     {
         name: "tmdb-mcp-server",
@@ -124,6 +135,8 @@ server.setRequestHandler(ListToolsRequestSchema, async () => {
             getTVCreditsTool,
             searchPeopleTool,
             getPersonDetailsTool,
+            searchTitlesTool,
+            getWatchInfoTool,
         ],
     };
 });
@@ -306,6 +319,16 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
                 };
             }
 
+            case "search_titles": {
+                const result = await handleSearchTitles(SearchTitlesSchema.parse(args), tmdbClient);
+                return { content: [{ type: "text", text: result }] };
+            }
+
+            case "get_watch_info": {
+                const result = await handleGetWatchInfo(GetWatchInfoSchema.parse(args), tmdbClient);
+                return { content: [{ type: "text", text: result }] };
+            }
+
             default:
                 throw new Error(`Unknown tool: ${name}`);
         }
@@ -326,13 +349,16 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
     }
 });
 
+return server;
+}
+
 /**
  * Start server with stdio transport
  * Used for local Claude Desktop integration
  */
 async function startStdioServer() {
     const transport = new StdioServerTransport();
-    await server.connect(transport);
+    await createServer().connect(transport);
     console.error("TMDB MCP Server running on stdio");
     console.error("Ready for Claude Desktop connection");
 }
@@ -344,60 +370,71 @@ async function startStdioServer() {
 async function startHttpServer() {
     const app = express();
     const port = process.env.PORT || 3000;
+    const secret = process.env.MCP_SECRET || "";
+    if (secret.length < 24) {
+        console.error("Error: MCP_SECRET (at least 24 characters) is required in http mode");
+        process.exit(1);
+    }
+    const okSecret = (given: unknown) => {
+        if (typeof given !== "string") return false;
+        const x = Buffer.from(given), y = Buffer.from(secret);
+        return x.length === y.length && timingSafeEqual(x, y);
+    };
 
-    // Parse JSON bodies
-    app.use(express.json());
+    app.disable("x-powered-by");
+    app.use(express.json({ limit: "1mb" }));
 
-    // Health check endpoint
+    // Health check endpoint (reveals nothing about the token or secret)
     app.get("/health", (_req, res) => {
-        res.json({
-            status: "ok",
-            server: "tmdb-mcp-server",
-            version: "0.1.0",
-            transport: "streamable-http",
-        });
+        res.json({ status: "ok", server: "tmdb-mcp-server", transport: "streamable-http" });
     });
 
-    // MCP Streamable HTTP endpoint
-    app.all("/mcp", async (req, res) => {
-        console.error(
-            `[HTTP] ${req.method} ${req.path} - Session: ${req.headers["mcp-session-id"] || "new"}`
-        );
-
-        // Create a new transport for each request to prevent request ID collisions
+    // MCP endpoint, only reachable with the secret in the path: /mcp/<MCP_SECRET>
+    // Stateless: a fresh server and transport for every request.
+    app.all("/mcp/:secret", async (req, res) => {
+        if (!okSecret(req.params.secret)) {
+            res.status(404).json({ error: "Not found" });
+            return;
+        }
+        if (req.method !== "POST") {
+            res.status(405).set("Allow", "POST").json({
+                jsonrpc: "2.0",
+                error: { code: -32000, message: "Method not allowed" },
+                id: null,
+            });
+            return;
+        }
+        const server = createServer();
         const transport = new StreamableHTTPServerTransport({
-            sessionIdGenerator: () => randomUUID(),
+            sessionIdGenerator: undefined,
             enableJsonResponse: true,
         });
-
+        res.on("close", () => {
+            transport.close();
+            server.close();
+        });
         try {
+            await server.connect(transport);
             await transport.handleRequest(req, res, req.body);
         } catch (error) {
-            console.error("[HTTP] Error handling request:", error);
+            console.error("[HTTP] Error handling request:", error instanceof Error ? error.message : error);
             if (!res.headersSent) {
                 res.status(500).json({
-                    error: "Internal server error",
-                    message: error instanceof Error ? error.message : "Unknown error",
+                    jsonrpc: "2.0",
+                    error: { code: -32603, message: "Internal server error" },
+                    id: null,
                 });
             }
         }
     });
 
-    // 404 handler
     app.use((_req, res) => {
-        res.status(404).json({
-            error: "Not found",
-            message: "Endpoint not found. Use /mcp for MCP protocol or /health for status check",
-        });
+        res.status(404).json({ error: "Not found" });
     });
 
-    // Start HTTP server
     app.listen(port, () => {
-        console.error(`TMDB MCP Server running on HTTP`);
-        console.error(`Port: ${port}`);
-        console.error(`MCP endpoint: http://localhost:${port}/mcp`);
-        console.error(`Health check: http://localhost:${port}/health`);
-        console.error("Ready for remote MCP connections");
+        console.error(`TMDB MCP Server running on HTTP, port ${port}`);
+        console.error("MCP endpoint: /mcp/<MCP_SECRET>  Health: /health");
     });
 }
 

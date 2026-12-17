@@ -26,6 +26,10 @@ export class TMDBClient {
     /**
      * Generic GET request handler
      */
+    async request<T>(endpoint: string, params?: Record<string, string>): Promise<T> {
+        return this.get<T>(endpoint, params);
+    }
+
     private async get<T>(endpoint: string, params?: Record<string, string>): Promise<T> {
         const url = new URL(`${this.baseURL}${endpoint}`);
 
@@ -45,8 +49,14 @@ export class TMDBClient {
         });
 
         if (!response.ok) {
-            const error: TMDBError = await response.json();
-            throw new Error(`TMDB API Error: ${error.status_message}`);
+            let message = `HTTP ${response.status}`;
+            try {
+                const error: TMDBError = await response.json();
+                if (error && error.status_message) message = error.status_message;
+            } catch {
+                /* not JSON */
+            }
+            throw new Error(`TMDB API Error: ${message}`);
         }
 
         return response.json();

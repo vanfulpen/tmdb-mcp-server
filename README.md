@@ -1,3 +1,8 @@
+> **Fork notes (watchlist edition)**
+> - New tools: `search_titles` (films + series in one call) and `get_watch_info` (where to watch per country via TMDB/JustWatch, IMDb link, age rating, seasons, next episode, release dates).
+> - HTTP mode is now stateless (fresh server per request) and only answers on `/mcp/<MCP_SECRET>`; set `MCP_SECRET` (24+ chars) next to `TMDB_ACCESS_TOKEN` and `MCP_TRANSPORT=http`.
+> - `npm start` runs the built server (used by Railway).
+
 # TMDB MCP Server
 
 [![npm version](https://img.shields.io/npm/v/tmdb-mcp-server.svg)](https://www.npmjs.com/package/tmdb-mcp-server)
